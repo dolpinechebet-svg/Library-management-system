@@ -1,85 +1,108 @@
-import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { useReadingList } from '../context/ReadingListContext.jsx';
-import { TOKEN_KEY, clearSession, friendlyError, getErrorMessage, isTokenExpired } from '../auth.js';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useAuth } from '../auth.js';
 
-const API_URL = import.meta.env.VITE_API_URL;
+const GUEST_KEY = 'readingList:guest';
+const keyFor = (userId) => (userId ? `readingList:user:${userId}` : GUEST_KEY);
 
-export default function ReadingListPage() {
-  const { books, removeBook, clearList } = useReadingList();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [message, setMessage] = useState({ type: '', text: '' });
-  const [submitting, setSubmitting] = useState(false);
-
-  async function requestBorrow() {
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (!token || isTokenExpired(token)) {
-      navigate('/login', { state: { from: location } });
-      return;
-    }
-
-    setSubmitting(true);
-    setMessage({ type: '', text: '' });
-    try {
-      const res = await fetch(`${API_URL}/borrow-requests`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ bookIds: books.map((b) => b.id) }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 401) { clearSession(); navigate('/login', { state: { from: location } }); return; }
-      if (!res.ok) throw new Error(getErrorMessage(data, 'Could not submit the borrow request.'));
-
-      clearList();
-      setMessage({ type: 'success', text: 'Borrow request submitted.' });
-    } catch (err) {
-      setMessage({ type: 'error', text: friendlyError(err) });
-    } finally {
-      setSubmitting(false);
-    }
+function load(key) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
+}
 
-  return (
-    <>
-      <h1 className="page-title">Your reading list</h1>
+function mergeBooks(base, extra) {
+  const seen = new Set(base.map((b) => b.id));
+  return [...base, ...extra.filter((b) => !seen.has(b.id))];
+}
 
-      {message.text && (
-        <p className={message.type === 'success' ? 'form-success' : 'form-error'} role="status">
-          {message.text}
-        </p>
-      )}
+// State is { books, storageKey } so the list and the key it persists under
+// always change together (no window where one user's list is saved under another's key).
+export function readingListReducer(state, action) {
+  switch (action.type) {
+    case 'ADD_BOOK':
+      if (state.books.some((b) => b.id === action.book.id)) return state; // no duplicates
+      return { ...state, books: [...state.books, action.book] };
+    case 'REMOVE_BOOK':
+      return { ...state, books: state.books.filter((b) => b.id !== action.id) };
+    case 'CLEAR_LIST':
+      return { ...state, books: [] };
+    case 'SWITCH_OWNER': // login / logout: swap to another list
+      return { storageKey: action.storageKey, books: action.books };
+    default:
+      return state;
+  }
+}
 
-      {books.length === 0 ? (
-        <div className="state">
-          <h2>Your reading list is empty</h2>
-          <p>Add books from the catalog and they will be saved here.</p>
-          <Link to="/" className="btn">Browse the catalog</Link>
-        </div>
-      ) : (
-        <>
-          <ul className="list">
-            {books.map((book) => (
-              <li key={book.id} className="list-item">
-                <div>
-                  <Link to={`/books/${book.id}`}><strong>{book.title}</strong></Link>
-                  <div className="author">{book.author}{book.genre ? ` · ${book.genre}` : ''}</div>
-                </div>
-                <button type="button" className="link-btn" onClick={() => removeBook(book.id)}>
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
+const ReadingListContext = createContext(null);
 
-          <div className="actions">
-            <button className="btn" onClick={requestBorrow} disabled={submitting}>
-              {submitting ? 'Submitting…' : `Request to borrow (${books.length})`}
-            </button>
-            <button className="btn btn-ghost" onClick={clearList}>Clear list</button>
-          </div>
-        </>
-      )}
-    </>
+export function ReadingListProvider({ children }) {
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+
+  const [state, dispatch] = useReducer(readingListReducer, userId, (id) => ({
+    storageKey: keyFor(id),
+    books: load(keyFor(id)),
+  }));
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const prevUserId = useRef(userId);
+
+  // Restore on mount happens in the reducer initializer; this handles login/logout.
+  useEffect(() => {
+    if (prevUserId.current === userId) return;
+    const wasGuest = prevUserId.current === null;
+    prevUserId.current = userId;
+
+    const storageKey = keyFor(userId);
+    let books = load(storageKey);
+
+    // Stretch: a guest who logs in keeps what they collected, merged into their account list.
+    if (wasGuest && userId !== null) {
+      books = mergeBooks(books, stateRef.current.books);
+      localStorage.removeItem(GUEST_KEY);
+    }
+    dispatch({ type: 'SWITCH_OWNER', storageKey, books });
+  }, [userId]);
+
+  // Persist every change.
+  useEffect(() => {
+    try {
+      localStorage.setItem(state.storageKey, JSON.stringify(state.books));
+    } catch {
+      /* storage full or blocked: the list still works for this session */
+    }
+  }, [state]);
+
+  const addBook = useCallback((book) => {
+    dispatch({
+      type: 'ADD_BOOK',
+      book: { id: book.id, title: book.title, author: book.author, genre: book.genre?.name ?? null },
+    });
+  }, []);
+  const removeBook = useCallback((id) => dispatch({ type: 'REMOVE_BOOK', id }), []);
+  const clearList = useCallback(() => dispatch({ type: 'CLEAR_LIST' }), []);
+
+  const value = useMemo(
+    () => ({
+      books: state.books,
+      count: state.books.length,
+      addBook,
+      removeBook,
+      clearList,
+      isInList: (id) => state.books.some((b) => b.id === id),
+    }),
+    [state.books, addBook, removeBook, clearList]
   );
+
+  return <ReadingListContext.Provider value={value}>{children}</ReadingListContext.Provider>;
+}
+
+export function useReadingList() {
+  const ctx = useContext(ReadingListContext);
+  if (!ctx) throw new Error('useReadingList must be used inside <ReadingListProvider>');
+  return ctx;
 }
