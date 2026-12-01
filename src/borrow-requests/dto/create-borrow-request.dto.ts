@@ -11,9 +11,4 @@ export class CreateBorrowRequestDto {
   @IsDate()
   @IsOptional()
   dueDate?: Date;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  readingListId?: number;
 }
