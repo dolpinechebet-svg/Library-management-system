@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { coverColor } from '../components/BookCard.jsx';
+import AddToListButton from '../components/AddToListButton.jsx';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -87,6 +88,7 @@ export default function BookDetail() {
         <div className="detail-info">
           <h1>{book.title}</h1>
           <p className="author big">by {book.author}</p>
+          <div className="actions"><AddToListButton book={book} /></div>
           <dl className="facts">
             {rows.map(([k, v]) => (
               <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
