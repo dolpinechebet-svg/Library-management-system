@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import AddToListButton from './AddToListButton.jsx';
 
 // Deterministic cover color from the book id, so each book keeps its look.
 const COVERS = ['#2F4BDB', '#1F7A6B', '#B4423A', '#6B3FA0', '#C27A14', '#27506E', '#8A3B62', '#3F6B2A'];
@@ -12,7 +13,8 @@ export default function BookCard({ book }) {
   const genreName = book.genre?.name;
 
   return (
-    <Link to={`/books/${book.id}`} className="card">
+    <article className="card">
+      <Link to={`/books/${book.id}`} className="card-link">
       <div className="cover" style={{ background: coverColor(book.id) }}>
         <span className="cover-title">{book.title}</span>
       </div>
@@ -28,6 +30,10 @@ export default function BookCard({ book }) {
           )}
         </div>
       </div>
-    </Link>
+      </Link>
+      <div className="card-actions">
+        <AddToListButton book={book} />
+      </div>
+    </article>
   );
 }
